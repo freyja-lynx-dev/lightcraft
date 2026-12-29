@@ -23,6 +23,7 @@ mod convert;
 pub mod display;
 pub mod encode;
 pub mod exif;
+mod exr_codec;
 pub mod gainmap;
 mod heif;
 pub mod icc;
@@ -46,6 +47,7 @@ pub use encode::{
     TiffCompression, encode_avif, encode_avif_hdr, encode_avif_pq, encode_jpeg, encode_png, encode_png_pq, encode_png_with, encode_psd, encode_tiff,
     encode_webp_lossless, hlg_signal,
 };
+pub use exr_codec::{ExrCompression, encode_exr};
 pub use jxl_encode::{JxlColour, JxlEffort, JxlOptions, encode_jxl};
 pub use sniff::{Format, sniff};
 pub use space::{NamedSpace, SourceSpace, SpaceOrigin, Trc};

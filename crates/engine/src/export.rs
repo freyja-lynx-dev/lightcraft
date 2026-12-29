@@ -5,7 +5,7 @@
 //! app, CLI, MCP and the web build share it; writing the file is the caller's job.
 
 use lightcraft_codecs::{ChromaSubsampling, EncodeImage, EncodeMeta, JxlColour, JxlOptions, NamedSpace, Samples, encode, icc};
-pub use lightcraft_codecs::{JxlEffort, PngCompression, TiffCompression};
+pub use lightcraft_codecs::{ExrCompression, JxlEffort, PngCompression, TiffCompression};
 use lightcraft_meta::{DateTime, Gps, Metadata};
 pub use lightcraft_pipeline::{DeepImage, DeepSamples, OutputDepth, OutputSpace};
 use lightcraft_raster::{Plane, Rgba8};
@@ -92,6 +92,8 @@ pub struct ExportOptions {
     pub png_compression: PngCompression,
     /// DNG export: how the raw data is stored.
     pub dng_compression: DngCompression,
+    /// OpenEXR compression (PIZ, ZIP, or uncompressed).
+    pub exr_compression: ExrCompression,
     pub metadata: MetadataPolicy,
     /// Strip GPS / location even when the policy would include it.
     pub remove_location: bool,

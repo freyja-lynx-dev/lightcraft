@@ -275,6 +275,7 @@ fn export_format_rows(ui: &mut egui::Ui, t: &Tokens, opts: &mut ExportOptions) {
             (F::Webp, "WebP", "webp"),
             (F::Avif, "AVIF", "avif"),
             (F::Jxl, "JPEG XL", "jxl"),
+            (F::Exr, "OpenEXR", "exr"),
             (F::Dng, "DNG", "dng"),
             (F::Original, "Original files", "original"),
         ],
@@ -311,7 +312,7 @@ fn export_format_rows(ui: &mut egui::Ui, t: &Tokens, opts: &mut ExportOptions) {
 fn export_color_rows(ui: &mut egui::Ui, t: &Tokens, opts: &mut ExportOptions) {
     use lightcraft_engine::export::ExportFormat as F;
     let rendered = opts.format.is_rendered();
-    if matches!(opts.format, F::Jpeg | F::Tiff | F::Avif | F::Png | F::Jxl) {
+    if matches!(opts.format, F::Jpeg | F::Tiff | F::Avif | F::Png | F::Jxl | F::Exr) {
         let tip = crate::i18n::tr(
             "Photos edited in HDR: JPEG with an HDR gain map (looks right everywhere, brighter highlights on HDR displays), AVIF as 10-bit, PNG and JPEG XL as 16-bit Rec. 2020 PQ; TIFF needs 32-bit float",
         );
@@ -624,6 +625,10 @@ fn export_naming_rows(ui: &mut egui::Ui, opts: &mut ExportOptions) {
             let r = ui.label(egui::RichText::new(crate::i18n::tr(note)).color(t.text_dim));
             register("note:exportTiffLzw", &r);
         }
+    }
+    if opts.format == F::Exr {
+        use lightcraft_engine::export::ExrCompression as Z;
+        choices(ui, "Compression", "exportExrCompression", &[(Z::Piz, "PIZ"), (Z::Zip, "ZIP"), (Z::None, "None")], &mut opts.exr_compression);
     }
     if opts.format == F::Dng {
         use lightcraft_engine::export::DngCompression as Z;

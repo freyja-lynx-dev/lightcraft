@@ -19,6 +19,8 @@ pub enum ExportFormat {
     Dng,
     /// Render to DNG: a linear DNG (16-bit float) of the rendered photo, the edit baked in.
     RenderedDng,
+    /// OpenEXR: linear-light floating-point RGB (16-bit half-float or 32-bit float) with chromaticities.
+    Exr,
 }
 
 impl ExportFormat {
@@ -34,6 +36,7 @@ impl ExportFormat {
             "original" => Self::Original,
             "dng" => Self::Dng,
             "rendereddng" | "renderdng" | "render-dng" | "lineardng" => Self::RenderedDng,
+            "exr" | "openexr" => Self::Exr,
             _ => return None,
         })
     }
@@ -49,12 +52,13 @@ impl ExportFormat {
             // the original keeps its own extension (see `ExportOptions::file_name_for`)
             Self::Original => "",
             Self::Dng | Self::RenderedDng => "dng",
+            Self::Exr => "exr",
         }
     }
 
-    /// Whether the format embeds an XMP packet. AVIF carries Exif only, so anything kept in `lc:` properties is not in the file.
+    /// Whether the format embeds an XMP packet. AVIF and OpenEXR do not carry XMP packets.
     pub fn carries_xmp(self) -> bool {
-        self != Self::Avif
+        !matches!(self, Self::Avif | Self::Exr)
     }
 
     /// Formats that render pixels (everything but `Original` and `Dng`).

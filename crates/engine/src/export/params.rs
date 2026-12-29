@@ -4,7 +4,7 @@ use super::options::{
 use super::place::clean_subfolder;
 use super::prepare::DngCompression;
 use super::watermark::{Anchor, Watermark};
-use super::{ExportOptions, JxlColour, JxlEffort, JxlOptions, OutputDepth, OutputSpace, PngCompression, TiffCompression};
+use super::{ExrCompression, ExportOptions, JxlColour, JxlEffort, JxlOptions, OutputDepth, OutputSpace, PngCompression, TiffCompression};
 
 impl Default for ExportOptions {
     fn default() -> Self {
@@ -24,6 +24,7 @@ impl Default for ExportOptions {
             tiff_compression: TiffCompression::Deflate,
             png_compression: PngCompression::Fast,
             dng_compression: DngCompression::Lossless,
+            exr_compression: ExrCompression::Piz,
             metadata: MetadataPolicy::All,
             remove_location: false,
             film_camera_as_exif: false,
@@ -71,6 +72,7 @@ pub const OPTION_PARAMS: &[&str] = &[
     "tiffCompression",
     "pngCompression",
     "dngCompression",
+    "exrCompression",
     "metadata",
     "removeLocation",
     "filmCameraAsExif",
@@ -345,6 +347,7 @@ impl ExportOptions {
                     serde_json::from_value::<DngCompression>(v.clone())
                         .map_err(|_| bad(format!("`{k}` must be one of lossless|deflate|uncompressed|lossy")))?;
                 }
+                "exrCompression" => one_of(k, v, &["piz", "zip", "none"])?,
                 "metadata" => parses(k, v, |s| MetadataPolicy::parse(s).is_some(), &["all", "allExceptCamera", "copyright", "none"])?,
                 "colorSpace" => {
                     if OutputSpace::parse(string(cmd, k, v)?).is_none() {
@@ -527,6 +530,12 @@ impl ExportOptions {
                 _ => d.png_compression,
             },
             dng_compression: enm(p, "dngCompression").unwrap_or(d.dng_compression),
+            exr_compression: match s("exrCompression").map(str::to_ascii_lowercase).as_deref() {
+                Some("piz") => ExrCompression::Piz,
+                Some("zip") => ExrCompression::Zip,
+                Some("none") => ExrCompression::None,
+                _ => d.exr_compression,
+            },
             metadata: s("metadata").and_then(MetadataPolicy::parse).unwrap_or(d.metadata),
             remove_location: p.get("removeLocation").and_then(Value::as_bool).unwrap_or(d.remove_location),
             film_camera_as_exif: p.get("filmCameraAsExif").and_then(Value::as_bool).unwrap_or(d.film_camera_as_exif),
@@ -663,6 +672,8 @@ impl ExportOptions {
             (ExportFormat::Tiff, _) => OutputDepth::U16,
             (ExportFormat::RenderedDng, _) if self.hdr => OutputDepth::F32Hdr,
             (ExportFormat::RenderedDng, _) => OutputDepth::F32Linear,
+            (ExportFormat::Exr, _) if self.hdr => OutputDepth::F32Hdr,
+            (ExportFormat::Exr, _) => OutputDepth::F32Linear,
             (ExportFormat::Psd, Some(8)) => OutputDepth::U8,
             (ExportFormat::Psd, _) => OutputDepth::U16,
             (ExportFormat::Avif, _) if self.hdr => OutputDepth::F32Hdr,
@@ -682,6 +693,7 @@ impl ExportOptions {
             ExportFormat::Tiff => &[(16, "16-bit"), (8, "8-bit"), (32, "32-bit float")],
             ExportFormat::Psd => &[(16, "16-bit"), (8, "8-bit")],
             ExportFormat::RenderedDng => &[(16, "16-bit float")],
+            ExportFormat::Exr => &[(16, "16-bit float"), (32, "32-bit float")],
             ExportFormat::Avif => &[(8, "8-bit"), (10, "10-bit")],
             ExportFormat::Jxl => &[(8, "8-bit"), (16, "16-bit")],
         }
@@ -693,7 +705,8 @@ impl ExportOptions {
         self.hdr
             && matches!(
                 (self.format, self.bit_depth),
-                (ExportFormat::Jpeg | ExportFormat::Avif | ExportFormat::Png | ExportFormat::Jxl, _) | (ExportFormat::Tiff, Some(32))
+                (ExportFormat::Jpeg | ExportFormat::Avif | ExportFormat::Png | ExportFormat::Jxl | ExportFormat::Exr, _)
+                    | (ExportFormat::Tiff, Some(32))
             )
     }
 
