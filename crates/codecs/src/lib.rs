@@ -244,6 +244,7 @@ pub fn read_size_unguarded(bytes: &[u8], format: Format) -> Result<(u32, u32)> {
         #[cfg(feature = "jxl")]
         Format::Jxl => jxl::size(bytes),
         Format::Gif | Format::Bmp => other::size(bytes, format),
+        Format::Exr => exr_codec::size(bytes),
         _ => read_header_unguarded(bytes, format).map(|h| (h.width, h.height)),
     }
 }

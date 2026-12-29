@@ -89,6 +89,7 @@ impl PhotoSize {
             | Format::Tiff
             | Format::WebP
             | Format::Psd
+            | Format::Exr
             | Format::Heif
             | Format::Gif
             | Format::Bmp

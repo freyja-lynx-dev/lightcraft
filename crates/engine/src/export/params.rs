@@ -286,7 +286,7 @@ impl ExportOptions {
             match k.as_str() {
                 "format" => {
                     if ExportFormat::parse(string(cmd, k, v)?).is_none() {
-                        return Err(bad(format!("`{k}` must be one of jpeg|png|tiff|webp|avif|jxl|dng|original")));
+                        return Err(bad(format!("`{k}` must be one of jpeg|png|tiff|psd|webp|avif|jxl|exr|dng|rendereddng|original")));
                     }
                 }
                 "quality" => {

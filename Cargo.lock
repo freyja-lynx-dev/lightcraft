@@ -5809,7 +5809,6 @@ dependencies = [
  "craft-tiff",
  "craft-video",
  "dhat",
- "exr",
  "jpeg-encoder",
  "lightcraft-color",
  "lightcraft-geom",

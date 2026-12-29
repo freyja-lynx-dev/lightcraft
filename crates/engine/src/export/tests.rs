@@ -1789,6 +1789,7 @@ fn bit_depth_must_suit_the_format() {
         ExportFormat::Original,
         ExportFormat::Dng,
         ExportFormat::RenderedDng,
+        ExportFormat::Exr,
     ] {
         for &(b, _) in ExportOptions::bit_depths(f) {
             let o = ExportOptions { format: f, bit_depth: Some(b), ..Default::default() };
@@ -2192,6 +2193,10 @@ fn dark_frame_with_negative_channels_exports_in_every_format() {
         (ExportFormat::Jxl, None, true),
         (ExportFormat::RenderedDng, None, false),
         (ExportFormat::RenderedDng, None, true),
+        (ExportFormat::Exr, Some(16), false),
+        (ExportFormat::Exr, Some(16), true),
+        (ExportFormat::Exr, Some(32), false),
+        (ExportFormat::Exr, Some(32), true),
     ];
     for (format, bit_depth, hdr) in cases {
         let what = format!("{format:?}, {bit_depth:?} bits, HDR {hdr}");

@@ -163,6 +163,7 @@ pub fn sniff(b: &[u8]) -> Option<Format> {
         Some(craft_image_codecs::Format::WebP) => Some(Format::WebP),
         Some(craft_image_codecs::Format::Jxl) => Some(Format::Jxl),
         Some(craft_image_codecs::Format::Tiff) => Some(Format::Tiff),
+        Some(craft_image_codecs::Format::OpenExr) => Some(Format::Exr),
         _ => None,
     }
 }

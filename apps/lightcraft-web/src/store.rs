@@ -183,6 +183,7 @@ pub fn mime_for(name: &str) -> &'static str {
         Some("webp") => "image/webp",
         Some("avif") => "image/avif",
         Some("jxl") => "image/jxl",
+        Some("exr") => "image/x-exr",
         _ => "application/octet-stream",
     }
 }

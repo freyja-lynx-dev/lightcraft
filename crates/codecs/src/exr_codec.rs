@@ -1,13 +1,9 @@
-//! OpenEXR codec: encode (16-bit half-float / 32-bit float) and decode (flat RGB / grayscale / RGBA)
-//! with linear light and `chromaticities` colour-space metadata.
+//! OpenEXR codec: encode (16-bit half-float / 32-bit float) and decode (flat RGB / RGBA / grayscale)
+//! via `craft-image-codecs`, with linear light, unpremultiplied alpha, and `chromaticities` support.
 
-use std::io::Cursor;
-
-use exr::meta::MetaData;
-use exr::meta::attribute::Chromaticities;
-use exr::prelude::{
-    Blocks, Compression, Encoding, FlatSamples, Image, Layer, LayerAttributes, LineOrder, ReadChannels, ReadLayers, SpecificChannels, Vec2,
-    WritableImage, f16,
+use craft_image_codecs::{
+    ChannelLayout, CodecError, DecodeOptions as CraftDecodeOptions, EncodeOptions as CraftEncodeOptions, ExrCompression as CraftExrCompression,
+    Format as CraftFormat, Image as CraftImage, Limits as CraftLimits, SampleType as CraftSampleType,
 };
 use lightcraft_color::{RgbSpace, Xy};
 use lightcraft_raster::resample::{Filter, fit_size};
@@ -16,6 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::space::{NamedSpace, SourceSpace, SpaceOrigin, Trc, rgb_to_xyz_d50};
 use crate::{DecodeOptions, Decoded, Error, Format, Result};
+
+/// Maximum finite magnitude representable by IEEE 754 binary16 (`f16::MAX`).
+const F16_MAX: f32 = 65_504.0;
 
 /// OpenEXR scanline compression.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,12 +30,38 @@ pub enum ExrCompression {
 }
 
 impl ExrCompression {
-    fn to_exr(self) -> Compression {
+    fn to_craft(self) -> CraftExrCompression {
         match self {
-            Self::Piz => Compression::PIZ,
-            Self::Zip => Compression::ZIP16,
-            Self::None => Compression::Uncompressed,
+            Self::Piz => CraftExrCompression::Piz,
+            Self::Zip => CraftExrCompression::Zip16,
+            Self::None => CraftExrCompression::None,
         }
+    }
+}
+
+/// Sanitize a float sample before encoding (no NaN/Inf; clamp to `f16` finite range when half-float).
+#[inline]
+fn sanitize_for_encode(v: f32, half_float: bool) -> f32 {
+    if !v.is_finite() {
+        return if v.is_sign_positive() && v.is_infinite() {
+            if half_float { F16_MAX } else { 1.0 }
+        } else {
+            0.0
+        };
+    }
+    if half_float { v.clamp(-F16_MAX, F16_MAX) } else { v }
+}
+
+/// Sanitize a decoded float sample (`+Inf -> 1.0`, `NaN / -Inf -> 0.0`, preserving finite HDR > 1.0)
+/// so a single corrupt `+Inf` cannot explode into ringing blocks during resampling.
+#[inline]
+fn sanitize_decoded(v: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else if v.is_sign_positive() && v.is_infinite() {
+        1.0
+    } else {
+        0.0
     }
 }
 
@@ -49,179 +74,232 @@ pub fn encode_exr(width: u32, height: u32, rgb: &[f32], space: NamedSpace, half_
     if width == 0 || height == 0 {
         return Err(Error::Encode("EXR image has zero dimension".into()));
     }
-    let w = width as usize;
-    let h = height as usize;
-    let expected = w.checked_mul(h).and_then(|n| n.checked_mul(3)).ok_or_else(|| Error::Encode("EXR dimensions overflow".into()))?;
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(3))
+        .ok_or_else(|| Error::Encode("EXR dimensions overflow".into()))?;
     if rgb.len() != expected {
         return Err(Error::Encode(format!("EXR expected {expected} samples for {width}×{height} RGB, got {}", rgb.len())));
     }
 
+    let cleaned: Vec<f32> = rgb.iter().map(|&v| sanitize_for_encode(v, half_float)).collect();
+    let img = CraftImage::from_f32(width, height, ChannelLayout::Rgb, &cleaned).map_err(|e| Error::Encode(e.to_string()))?;
+    let img = if half_float { img.converted(ChannelLayout::Rgb, CraftSampleType::F16) } else { std::borrow::Cow::Borrowed(&img) };
+
     let s = space.rgb_space();
-    let chromaticities = Chromaticities {
-        red: Vec2(s.r.x as f32, s.r.y as f32),
-        green: Vec2(s.g.x as f32, s.g.y as f32),
-        blue: Vec2(s.b.x as f32, s.b.y as f32),
-        white: Vec2(s.white.x as f32, s.white.y as f32),
+    let opts = CraftEncodeOptions {
+        exr_compression: compression.to_craft(),
+        exr_chromaticities: Some([
+            [s.r.x as f32, s.r.y as f32],
+            [s.g.x as f32, s.g.y as f32],
+            [s.b.x as f32, s.b.y as f32],
+            [s.white.x as f32, s.white.y as f32],
+        ]),
+        ..CraftEncodeOptions::default()
     };
-    let encoding = Encoding { compression: compression.to_exr(), blocks: Blocks::ScanLines, line_order: LineOrder::Increasing };
-    let attrs = LayerAttributes::named("main");
 
-    let mut out = Cursor::new(Vec::new());
-    if half_float {
-        let channels = SpecificChannels::rgb(|Vec2(x, y): Vec2<usize>| {
-            let base = (y * w + x) * 3;
-            let r = rgb.get(base).copied().unwrap_or(0.0);
-            let g = rgb.get(base + 1).copied().unwrap_or(0.0);
-            let b = rgb.get(base + 2).copied().unwrap_or(0.0);
-            (f16::from_f32(r), f16::from_f32(g), f16::from_f32(b))
-        });
-        let mut image = Image::from_layer(Layer::new((w, h), attrs, encoding, channels));
-        image.attributes.chromaticities = Some(chromaticities);
-        image.write().to_buffered(&mut out).map_err(|e| Error::Encode(e.to_string()))?;
-    } else {
-        let channels = SpecificChannels::rgb(|Vec2(x, y): Vec2<usize>| {
-            let base = (y * w + x) * 3;
-            let r = rgb.get(base).copied().unwrap_or(0.0);
-            let g = rgb.get(base + 1).copied().unwrap_or(0.0);
-            let b = rgb.get(base + 2).copied().unwrap_or(0.0);
-            (r, g, b)
-        });
-        let mut image = Image::from_layer(Layer::new((w, h), attrs, encoding, channels));
-        image.attributes.chromaticities = Some(chromaticities);
-        image.write().to_buffered(&mut out).map_err(|e| Error::Encode(e.to_string()))?;
-    }
-
-    Ok(out.into_inner())
+    craft_image_codecs::encode(&img, CraftFormat::OpenExr, &opts).map_err(|e| Error::Encode(e.to_string()))
 }
 
-/// Read dimensions from an OpenEXR header without decoding pixels.
-pub(crate) fn header(bytes: &[u8]) -> Result<(u32, u32, u16)> {
-    let meta = MetaData::read_from_buffered(Cursor::new(bytes), false).map_err(|e| Error::Malformed(Format::Exr, e.to_string()))?;
-    let h = meta.headers.first().ok_or_else(|| Error::Malformed(Format::Exr, "no layers in EXR".into()))?;
-    if h.deep {
-        return Err(Error::Unsupported(Format::Exr, "deep EXR images are not supported"));
+fn map_craft_err(e: CodecError, dims: Option<(u32, u32)>) -> Error {
+    match e {
+        CodecError::Unsupported { .. } => Error::Unsupported(Format::Exr, "unsupported OpenEXR feature"),
+        CodecError::LimitExceeded(msg) => match dims {
+            Some((w, h)) => Error::TooLarge(u64::from(w), u64::from(h)),
+            None => Error::Malformed(Format::Exr, msg),
+        },
+        other => Error::Malformed(Format::Exr, other.to_string()),
     }
-    let w = u32::try_from(h.layer_size.0).map_err(|_| Error::Malformed(Format::Exr, "width out of range".into()))?;
-    let ht = u32::try_from(h.layer_size.1).map_err(|_| Error::Malformed(Format::Exr, "height out of range".into()))?;
-    if w == 0 || ht == 0 {
+}
+
+/// Cheaply read dimensions from an OpenEXR header without decoding pixels (uncapped by `max_pixels`).
+pub(crate) fn size(bytes: &[u8]) -> Result<(u32, u32)> {
+    let (w, h) = craft_image_codecs::probe_size(bytes).map_err(|e| map_craft_err(e, None))?;
+    if w == 0 || h == 0 {
         return Err(Error::Malformed(Format::Exr, "EXR has zero dimension".into()));
     }
-    Ok((w, ht, 1))
+    Ok((w, h))
 }
 
-#[inline]
-fn sanitize_sample(v: f32) -> f32 {
-    if v.is_finite() {
-        v
-    } else if v.is_sign_positive() && v.is_infinite() {
-        65504.0
-    } else {
-        0.0
+/// Read dimensions from an OpenEXR header and validate against default `max_pixels`.
+pub(crate) fn header(bytes: &[u8]) -> Result<(u32, u32, u16)> {
+    let (w, h) = size(bytes)?;
+    let pixels = u64::from(w).saturating_mul(u64::from(h));
+    if pixels > DecodeOptions::default().max_pixels {
+        return Err(Error::TooLarge(u64::from(w), u64::from(h)));
     }
+    Ok((w, h, 1))
 }
 
-fn channel_as_f32(samples: &FlatSamples, idx: usize) -> f32 {
-    match samples {
-        FlatSamples::F16(v) => v.get(idx).map_or(0.0, |x| sanitize_sample(x.to_f32())),
-        FlatSamples::F32(v) => v.get(idx).map_or(0.0, |&x| sanitize_sample(x)),
-        FlatSamples::U32(v) => v.get(idx).map_or(0.0, |&x| x as f32 / u32::MAX as f32),
+/// Scan the first EXR header's raw attributes for the standard 32-byte `chromaticities` attribute
+/// (`[rx, ry, gx, gy, bx, by, wx, wy]` little-endian `f32`) without allocating.
+fn read_chromaticities(b: &[u8]) -> Option<[[f32; 2]; 4]> {
+    if b.get(..4) != Some(&[0x76, 0x2f, 0x31, 0x01][..]) {
+        return None;
     }
-}
-
-fn sample_bit_depth(samples: &FlatSamples) -> u8 {
-    match samples {
-        FlatSamples::F16(_) => 16,
-        FlatSamples::F32(_) | FlatSamples::U32(_) => 32,
-    }
-}
-
-fn source_space_from_chromaticities(chroma: Option<Chromaticities>) -> SourceSpace {
-    let linear_trc = Some([Trc::Linear, Trc::Linear, Trc::Linear]);
-    let Some(c) = chroma else {
-        let mut s = SourceSpace::named(NamedSpace::Srgb, SpaceOrigin::Untagged);
-        s.trc = linear_trc;
-        return s;
+    let cstr = |at: usize| -> Option<(&[u8], usize)> {
+        let rest = b.get(at..)?;
+        let n = rest.iter().position(|&c| c == 0)?;
+        Some((rest.get(..n)?, at + n + 1))
     };
-    let coords = [c.red.0, c.red.1, c.green.0, c.green.1, c.blue.0, c.blue.1, c.white.0, c.white.1];
-    if !coords.iter().all(|v| v.is_finite() && *v > 0.0 && *v < 1.0) {
-        let mut s = SourceSpace::named(NamedSpace::Srgb, SpaceOrigin::Untagged);
-        s.trc = linear_trc;
-        return s;
+    let u32_at = |at: usize| b.get(at..at.checked_add(4)?).and_then(|v| <[u8; 4]>::try_from(v).ok()).map(u32::from_le_bytes);
+    let f32_at = |at: usize| u32_at(at).map(f32::from_bits);
+
+    let mut at = 8;
+    loop {
+        let (name, next) = cstr(at)?;
+        at = next;
+        if name.is_empty() {
+            return None;
+        }
+        let (kind, next) = cstr(at)?;
+        let size = usize::try_from(i32::try_from(u32_at(next)?).ok()?).ok()?;
+        let value = next.checked_add(4)?;
+        let end = value.checked_add(size)?;
+        if end > b.len() {
+            return None;
+        }
+        if name == b"chromaticities" && kind == b"chromaticities" && size == 32 {
+            return Some([
+                [f32_at(value)?, f32_at(value + 4)?],
+                [f32_at(value + 8)?, f32_at(value + 12)?],
+                [f32_at(value + 16)?, f32_at(value + 20)?],
+                [f32_at(value + 24)?, f32_at(value + 28)?],
+            ]);
+        }
+        at = end;
     }
+}
+
+fn source_space_from_chromaticities(chroma: Option<[[f32; 2]; 4]>) -> SourceSpace {
+    let linear_trc = Some([Trc::Linear, Trc::Linear, Trc::Linear]);
+    let default_linear_srgb = || {
+        let mut s = SourceSpace::named(NamedSpace::Srgb, SpaceOrigin::Untagged);
+        s.trc = linear_trc.clone();
+        s
+    };
+    let Some([r, g, b, w]) = chroma else {
+        return default_linear_srgb();
+    };
+    let coords = [r[0], r[1], g[0], g[1], b[0], b[1], w[0], w[1]];
+    // Allow imaginary primaries (e.g. ACES2065-1 AP0 has g=(0,1), b=(0.0001,-0.077)),
+    // while guarding divisors and rejecting wildly out-of-range or non-finite values.
+    if !coords.iter().all(|v| v.is_finite() && (-2.0..=2.0).contains(v)) {
+        return default_linear_srgb();
+    }
+    if w[1] <= 1e-4 || r[1].abs() <= 1e-6 || g[1].abs() <= 1e-6 || b[1].abs() <= 1e-6 {
+        return default_linear_srgb();
+    }
+    // Reject collinear / degenerate primary triangles before building XYZ matrices.
+    let area2 = (r[0] - b[0]) * (g[1] - b[1]) - (g[0] - b[0]) * (r[1] - b[1]);
+    if !area2.is_finite() || area2.abs() < 1e-5 {
+        return default_linear_srgb();
+    }
+
     let rgb_space = RgbSpace {
         name: "EXR",
-        r: Xy::new(f64::from(c.red.0), f64::from(c.red.1)),
-        g: Xy::new(f64::from(c.green.0), f64::from(c.green.1)),
-        b: Xy::new(f64::from(c.blue.0), f64::from(c.blue.1)),
-        white: Xy::new(f64::from(c.white.0), f64::from(c.white.1)),
+        r: Xy::new(f64::from(r[0]), f64::from(r[1])),
+        g: Xy::new(f64::from(g[0]), f64::from(g[1])),
+        b: Xy::new(f64::from(b[0]), f64::from(b[1])),
+        white: Xy::new(f64::from(w[0]), f64::from(w[1])),
     };
     let to_xyz_d50 = rgb_to_xyz_d50(&rgb_space);
+    let all_finite = to_xyz_d50.0.iter().flatten().all(|v| v.is_finite());
+    let white_y = to_xyz_d50.0[1][0] + to_xyz_d50.0[1][1] + to_xyz_d50.0[1][2];
+    if !all_finite || !white_y.is_finite() || white_y <= 1e-3 {
+        return default_linear_srgb();
+    }
     let named = NamedSpace::recognize(&to_xyz_d50);
     SourceSpace { named, to_xyz_d50, trc: linear_trc, origin: SpaceOrigin::Container }
 }
 
-/// Decode a flat OpenEXR image (RGB, RGBA, or grayscale Y/YA) into linear [`Rgb32f`].
+/// Decode a flat OpenEXR image (RGB, RGBA, or grayscale Y/YA) into straight linear [`Rgb32f`].
 pub(crate) fn decode(bytes: &[u8], opts: &DecodeOptions) -> Result<Decoded> {
-    let (sw, sh, _) = header(bytes)?;
+    let (sw, sh) = size(bytes)?;
     let pixels = u64::from(sw).saturating_mul(u64::from(sh));
     if pixels > opts.max_pixels {
-        return Err(Error::TooLarge(pixels, opts.max_pixels));
+        return Err(Error::TooLarge(u64::from(sw), u64::from(sh)));
     }
 
-    let img = exr::prelude::read()
-        .no_deep_data()
-        .largest_resolution_level()
-        .all_channels()
-        .first_valid_layer()
-        .all_attributes()
-        .from_buffered(Cursor::new(bytes))
-        .map_err(|e| Error::Malformed(Format::Exr, e.to_string()))?;
+    let mut limits = CraftLimits::default();
+    limits.max_pixels = opts.max_pixels;
+    let dopts = CraftDecodeOptions { limits, ..CraftDecodeOptions::default() };
+    let img = craft_image_codecs::decode_as_with(CraftFormat::OpenExr, bytes, &dopts).map_err(|e| map_craft_err(e, Some((sw, sh))))?;
 
-    let w = img.layer_data.size.0;
-    let h = img.layer_data.size.1;
+    let w = img.width() as usize;
+    let h = img.height() as usize;
     let n = w.checked_mul(h).ok_or_else(|| Error::Malformed(Format::Exr, "dimensions overflow".into()))?;
     if n == 0 {
-        return Err(Error::Malformed(Format::Exr, "EXR layer has zero pixels".into()));
+        return Err(Error::Malformed(Format::Exr, "EXR image has zero pixels".into()));
     }
 
-    let channels = &img.layer_data.channel_data.list;
-    let find = |name: &str| channels.iter().find(|c| c.name.eq_case_insensitive(name));
-    let (r_ch, g_ch, b_ch, y_ch, a_ch) = (find("R"), find("G"), find("B"), find("Y"), find("A"));
-
-    let (rgb, bit_depth, grayscale) = match (r_ch, g_ch, b_ch) {
-        (Some(r), Some(g), Some(b)) => {
-            let mut data = Vec::with_capacity(n);
-            for i in 0..n {
-                data.push([channel_as_f32(&r.sample_data, i), channel_as_f32(&g.sample_data, i), channel_as_f32(&b.sample_data, i)]);
-            }
-            (Rgb32f { width: w, height: h, data }, sample_bit_depth(&r.sample_data), false)
-        }
-        _ => {
-            let y = y_ch.ok_or_else(|| Error::Unsupported(Format::Exr, "EXR layer has neither RGB nor Y channels"))?;
-            let mut data = Vec::with_capacity(n);
-            for i in 0..n {
-                let v = channel_as_f32(&y.sample_data, i);
-                data.push([v, v, v]);
-            }
-            (Rgb32f { width: w, height: h, data }, sample_bit_depth(&y.sample_data), true)
-        }
+    let bit_depth = match img.sample_type() {
+        CraftSampleType::F16 => 16,
+        _ => 32,
     };
+    let layout = img.layout();
+    let f32_img = img.converted(layout, CraftSampleType::F32);
+    let samples = f32_img.to_f32_samples().ok_or_else(|| Error::Malformed(Format::Exr, "failed to read EXR float samples".into()))?;
 
-    let (alpha, has_alpha) = match a_ch {
-        Some(a) => {
-            let mut data = Vec::with_capacity(n);
-            let mut any_transparent = false;
-            for i in 0..n {
-                let av = channel_as_f32(&a.sample_data, i).clamp(0.0, 1.0);
+    let mut rgb_data = Vec::with_capacity(n);
+    let mut alpha_data: Option<Vec<f32>> = None;
+    let mut any_transparent = false;
+    let grayscale = matches!(layout, ChannelLayout::Gray | ChannelLayout::GrayA);
+
+    match layout {
+        ChannelLayout::Rgb => {
+            for px in samples.chunks_exact(3) {
+                rgb_data.push([sanitize_decoded(px[0]), sanitize_decoded(px[1]), sanitize_decoded(px[2])]);
+            }
+        }
+        ChannelLayout::Rgba => {
+            let mut a_vec = Vec::with_capacity(n);
+            for px in samples.chunks_exact(4) {
+                let av = sanitize_decoded(px[3]).clamp(0.0, 1.0);
                 if av < 1.0 - 1e-4 {
                     any_transparent = true;
                 }
-                data.push(av);
+                // OpenEXR stores premultiplied (associated) colour; unpremultiply to straight RGB
+                // as `Decoded` expects, preserving HDR values > 1.0.
+                let (r, g, b) = if av > 1e-6 {
+                    (sanitize_decoded(px[0]) / av, sanitize_decoded(px[1]) / av, sanitize_decoded(px[2]) / av)
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                rgb_data.push([r, g, b]);
+                a_vec.push(av);
             }
-            if any_transparent { (Some(Plane { width: w, height: h, data }), true) } else { (None, false) }
+            if any_transparent {
+                alpha_data = Some(a_vec);
+            }
         }
-        None => (None, false),
-    };
+        ChannelLayout::Gray => {
+            for &y in &samples {
+                let v = sanitize_decoded(y);
+                rgb_data.push([v, v, v]);
+            }
+        }
+        ChannelLayout::GrayA => {
+            let mut a_vec = Vec::with_capacity(n);
+            for px in samples.chunks_exact(2) {
+                let av = sanitize_decoded(px[1]).clamp(0.0, 1.0);
+                if av < 1.0 - 1e-4 {
+                    any_transparent = true;
+                }
+                let v = if av > 1e-6 { sanitize_decoded(px[0]) / av } else { 0.0 };
+                rgb_data.push([v, v, v]);
+                a_vec.push(av);
+            }
+            if any_transparent {
+                alpha_data = Some(a_vec);
+            }
+        }
+        _ => return Err(Error::Unsupported(Format::Exr, "unsupported OpenEXR channel layout")),
+    }
+
+    let rgb = Rgb32f { width: w, height: h, data: rgb_data };
+    let alpha = alpha_data.map(|data| Plane { width: w, height: h, data });
+    let has_alpha = alpha.is_some();
 
     let (rgb, alpha) = match opts.max_size {
         Some((mw, mh)) if mw > 0 && mh > 0 && (w > mw as usize || h > mh as usize) => {
@@ -234,7 +312,7 @@ pub(crate) fn decode(bytes: &[u8], opts: &DecodeOptions) -> Result<Decoded> {
         _ => (rgb, alpha),
     };
 
-    let space = source_space_from_chromaticities(img.attributes.chromaticities);
+    let space = source_space_from_chromaticities(read_chromaticities(bytes));
     let out_w = rgb.width as u32;
     let out_h = rgb.height as u32;
 
@@ -282,5 +360,42 @@ mod tests {
             assert!((dec.image.data[0][2] - 1.5).abs() < 1e-2);
             assert!((dec.image.data[1][0] - 2.25).abs() < 1e-2);
         }
+    }
+
+    #[test]
+    fn half_float_encode_clamps_hdr_overflow_and_sanitizes_nan() {
+        let rgb = vec![100_000.0_f32, f32::NAN, f32::INFINITY, -100_000.0, f32::NEG_INFINITY, 0.5];
+        let bytes = encode_exr(2, 1, &rgb, NamedSpace::Rec2020, true, ExrCompression::Piz).unwrap_or_else(|e| panic!("encode failed: {e}"));
+        let dec = crate::decode(&bytes, DecodeOptions::default()).unwrap_or_else(|e| panic!("decode failed: {e}"));
+        assert!(dec.image.data.iter().flatten().all(|v| v.is_finite()), "all decoded samples must be finite");
+        assert!((dec.image.data[0][0] - F16_MAX).abs() < 64.0);
+        assert_eq!(dec.image.data[0][1], 0.0);
+    }
+
+    #[test]
+    fn aces_ap0_chromaticities_accepted_and_collinear_rejected() {
+        // SMPTE ST 2065-1 ACES AP0 has imaginary green (0,1) and blue (0.0001,-0.077)
+        let ap0 = [[0.7347, 0.2653], [0.0, 1.0], [0.0001, -0.0770], [0.32168, 0.33767]];
+        let s = source_space_from_chromaticities(Some(ap0));
+        assert_eq!(s.origin, SpaceOrigin::Container);
+        assert!(s.to_xyz_d50.0.iter().flatten().all(|v| v.is_finite()));
+
+        // Degenerate collinear primaries fall back to untagged linear sRGB
+        let bad = [[0.3, 0.3], [0.3, 0.3], [0.3, 0.3], [0.3127, 0.329]];
+        let s_bad = source_space_from_chromaticities(Some(bad));
+        assert_eq!(s_bad.origin, SpaceOrigin::Untagged);
+        assert_eq!(s_bad.named, Some(NamedSpace::Srgb));
+    }
+
+    #[test]
+    fn premultiplied_rgba_exr_unpremultiplies_cleanly() {
+        // 50% opaque white stored premultiplied in EXR as (0.5, 0.5, 0.5, 0.5)
+        let img = CraftImage::from_f32(1, 1, ChannelLayout::Rgba, &[0.5, 0.5, 0.5, 0.5]).unwrap_or_else(|e| panic!("{e}"));
+        let bytes = craft_image_codecs::encode(&img, CraftFormat::OpenExr, &CraftEncodeOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+        let dec = crate::decode(&bytes, DecodeOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+        assert!(dec.has_alpha);
+        assert!((dec.image.data[0][0] - 1.0).abs() < 1e-3);
+        let a = dec.alpha.as_ref().unwrap_or_else(|| panic!("missing alpha"));
+        assert!((a.data[0] - 0.5).abs() < 1e-3);
     }
 }

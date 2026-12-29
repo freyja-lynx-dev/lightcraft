@@ -25,7 +25,6 @@ craft-psd = { workspace = true }
 craft-heif = { workspace = true, optional = true, features = ["decode"] }
 serde = { workspace = true }
 bytemuck = { workspace = true }
-exr = { workspace = true }
 thiserror = { workspace = true }
 rayon = { workspace = true, optional = true }
 craft-jxl = { workspace = true, optional = true }

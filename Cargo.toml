@@ -93,7 +93,6 @@ lightcraft-slideshow = { path = "crates/slideshow" }
 lightcraft-testkit = { path = "crates/testkit" }
 
 # foundation
-exr = "1.73"
 thiserror = "2"
 sha2 = "0.11"
 serde = { version = "1", features = ["derive", "rc"] }
