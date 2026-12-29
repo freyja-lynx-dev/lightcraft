@@ -21,6 +21,8 @@ pub enum Format {
     Bmp,
     /// Photoshop PSD / PSB (merged composite).
     Psd,
+    /// OpenEXR (linear-light floating-point RGB/RGBA/grayscale).
+    Exr,
     /// TIFF-structured camera raw (DNG, CR2, NEF, ARW, PEF, ORF, RW2, SRW, 3FR, IIQ, ERF, …):
     /// route to `lightcraft-raw`.
     RawTiffLike,
@@ -42,6 +44,7 @@ impl Format {
             Format::Gif => "gif",
             Format::Bmp => "bmp",
             Format::Psd => "psd",
+            Format::Exr => "exr",
             Format::RawTiffLike => "dng",
             Format::RawOther => "raw",
         }
@@ -59,6 +62,7 @@ impl Format {
             Format::Gif => "image/gif",
             Format::Bmp => "image/bmp",
             Format::Psd => "image/vnd.adobe.photoshop",
+            Format::Exr => "image/x-exr",
             Format::RawTiffLike | Format::RawOther => "image/x-raw",
         }
     }
@@ -93,7 +97,7 @@ impl Format {
     pub fn can_carry_alpha(self) -> bool {
         matches!(
             self,
-            Format::Png | Format::Tiff | Format::WebP | Format::Gif | Format::Bmp | Format::Jxl | Format::Heif | Format::Avif | Format::Psd
+            Format::Png | Format::Tiff | Format::WebP | Format::Gif | Format::Bmp | Format::Jxl | Format::Heif | Format::Avif | Format::Psd | Format::Exr
         )
     }
 
@@ -111,6 +115,7 @@ impl Format {
             "gif" => Format::Gif,
             "bmp" => Format::Bmp,
             "psd" | "psb" => Format::Psd,
+            "exr" => Format::Exr,
             _ => return None,
         })
     }
@@ -121,6 +126,9 @@ impl Format {
 pub fn sniff(b: &[u8]) -> Option<Format> {
     if b.len() < 4 {
         return None;
+    }
+    if b.starts_with(&[0x76, 0x2f, 0x31, 0x01]) {
+        return Some(Format::Exr);
     }
     if b.get(..6).and_then(craft_sniff::identify) == Some(craft_sniff::Kind::Psd) {
         return Some(Format::Psd);

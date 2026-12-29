@@ -182,7 +182,7 @@ pub(crate) fn finish(format: Format, raw: Raw, meta: Meta, source_dims: (u32, u3
 }
 
 /// Resize colour and coverage together so hidden colour cannot bleed into visible edges.
-fn resize_decoded(mut image: Rgb32f, alpha: Option<Plane>, width: usize, height: usize, filter: Filter) -> (Rgb32f, Option<Plane>) {
+pub(crate) fn resize_decoded(mut image: Rgb32f, alpha: Option<Plane>, width: usize, height: usize, filter: Filter) -> (Rgb32f, Option<Plane>) {
     let alpha = match alpha {
         Some(a) if a.data.iter().any(|&v| v < 1.0) => a,
         a => return (resize(&image, width, height, filter), a.map(|a| resize(&a, width, height, filter))),

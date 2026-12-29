@@ -13,7 +13,7 @@ use super::{Path, PathBuf, ProbeInfo, Session};
 /// This includes preview-only raws; the file probe decides whether sensor decoding is available.
 pub const EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "tif", "tiff", "webp", "dng", "cr2", "cr3", "nef", "nrw", "arw", "sr2", "srf", "raf", "orf", "ori", "rw2", "rwl", "raw",
-    "pef", "srw", "psd", "psb", "jxl", "gif", "bmp",
+    "pef", "srw", "psd", "psb", "exr", "jxl", "gif", "bmp",
     // Decoded when built with the codecs' `heif` feature; otherwise the import reports them as
     // failed with the reason ("HEIC/HEIF support isn't included in this build").
     "heic", "heif", // AVIF decoding is available in native builds with the codecs' `avif` feature.

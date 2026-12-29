@@ -257,6 +257,7 @@ pub fn read_header_unguarded(bytes: &[u8], format: Format) -> Result<Header> {
         Format::Tiff => tiff_codec::header(bytes)?,
         Format::WebP => webp::header(bytes)?,
         Format::Psd => psd::header(bytes)?,
+        Format::Exr => exr_codec::header(bytes)?,
         Format::Heif => heif::header(bytes)?,
         Format::Avif => avif_decode::header(bytes)?,
         Format::Gif | Format::Bmp => other::header(bytes, format)?,
@@ -290,6 +291,7 @@ pub fn decode_unguarded(bytes: &[u8], format: Format, opts: &DecodeOptions) -> R
         Format::WebP => webp::decode(bytes, &opts),
         Format::Gif | Format::Bmp => other::decode(bytes, format, &opts),
         Format::Psd => psd::decode(bytes, &opts),
+        Format::Exr => exr_codec::decode(bytes, &opts),
         #[cfg(feature = "jxl")]
         Format::Jxl => jxl::decode(bytes, &opts),
         #[cfg(not(feature = "jxl"))]
